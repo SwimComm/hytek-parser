@@ -186,6 +186,9 @@ def f3_parser(
 ) -> ParsedHytekFile:
     """Parse an F3 relay swimmer list."""
     relay_swimmers: dict[int, Swimmer] = {}
+    # The same swimmers, split by the round letter written before each leg
+    # number. A later F3 line replaces an earlier one of the same round only.
+    round_swimmers: dict[str, dict[int, Swimmer]] = {}
 
     for x in range(8):
         offset = x * 13  # 13 chars per swimmer entry
@@ -203,10 +206,12 @@ def f3_parser(
             # KeyError; the relay keeps its other legs. Mirrors the tolerance the
             # empty-swimmers and absent-leg-1 cases already get below.
             continue
+        swimmer_round = extract(line, 14 + offset, 1)
         swimmer_leg = safe_cast(int, extract(line, 15 + offset, 1))
 
         # Hy-Tek encodes legs 1..8; preserve the leg number as-is.
         relay_swimmers[swimmer_leg] = swimmer
+        round_swimmers.setdefault(swimmer_round, {})[swimmer_leg] = swimmer
 
     # Get entry
     event_num, event = file.meet.last_event
@@ -214,6 +219,7 @@ def f3_parser(
 
     # Set swimmers (leg-keyed)
     entry.swimmers = relay_swimmers
+    entry.round_swimmers.update(round_swimmers)
 
     # Set the age correctly now using the lowest-numbered leg's swimmer.
     # Using min(keys()) instead of entry.swimmers[1] handles the edge case
