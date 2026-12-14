@@ -566,3 +566,42 @@ class TestF3LateRosterLegs(unittest.TestCase):
         self.assertEqual(102, d[1].meet_id)
         self.assertEqual(102, r[1].meet_id)
         self.assertEqual([], file.pending_relay_legs)
+
+    def test_later_line_of_never_rostered_ids_keeps_earlier_roster(self):
+        file, opts = self._file([101, 102, 103, 104])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        file = self._block(file, opts, self.F2F, self._f3("F", [(198, 1), (199, 2)]))
+        entry = self._entry(file)
+        self.assertEqual(0, resolve_pending_relay_legs(file))
+        self.assertEqual([101, 102, 103, 104], self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))
+
+    def test_later_line_of_late_ids_replaces_earlier_roster(self):
+        file, opts = self._file([101, 102, 103, 104])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]))
+        entry = self._entry(file)
+        self.assertEqual([101, 102, 103, 104], self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))
+        for i in (105, 106, 107, 108):
+            file = self._d1(file, opts, i)
+        self.assertEqual(4, resolve_pending_relay_legs(file))
+        self.assertEqual([105, 106, 107, 108], self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))
+        self.assertEqual([105, 106, 107, 108], self._ids(entry.swimmers, (1, 2, 3, 4)))
+
+    def test_third_resolved_line_beats_late_second_line(self):
+        file, opts = self._file([101, 102, 103, 104])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]))
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        for i in (105, 106, 107, 108):
+            file = self._d1(file, opts, i)
+        entry = self._entry(file)
+        third = entry.round_swimmers["F"]
+        resolve_pending_relay_legs(file)
+        self.assertIs(third, entry.round_swimmers["F"])
+        self.assertEqual([101, 102, 103, 104], self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))

@@ -189,6 +189,8 @@ def f3_parser(
     # The same swimmers, split by the round letter written before each leg
     # number. A later F3 line replaces an earlier one of the same round only.
     round_swimmers: dict[str, dict[int, Swimmer]] = {}
+    # Legs with no D1 line yet: (meet_id, leg, round letter).
+    late: list[tuple[int, int, str]] = []
 
     for x in range(8):
         offset = x * 13  # 13 chars per swimmer entry
@@ -208,14 +210,7 @@ def f3_parser(
             # whole file is read. An id that never gets a D1 line (seen in some
             # incomplete meet exports) is still dropped there rather than raising
             # a KeyError; the relay keeps its other legs.
-            file.pending_relay_legs.append(
-                (
-                    swimmer_meet_id,
-                    swimmer_leg,
-                    relay_swimmers,
-                    round_swimmers.setdefault(swimmer_round, {}),
-                )
-            )
+            late.append((swimmer_meet_id, swimmer_leg, swimmer_round))
             continue
 
         # Hy-Tek encodes legs 1..8; preserve the leg number as-is.
@@ -229,6 +224,31 @@ def f3_parser(
     # Set swimmers (leg-keyed)
     entry.swimmers = relay_swimmers
     entry.round_swimmers.update(round_swimmers)
+
+    # A round with no resolved leg on this line is NOT written to the entry (so
+    # an earlier roster of that round survives, as before late legs were kept).
+    # Its dict is kept aside; resolve_pending_relay_legs installs it only if it
+    # ends up non-empty and no later line of the round replaced the roster.
+    aside: dict[str, dict[int, Swimmer]] = {}
+    for meet_id, leg, rnd in late:
+        if rnd in round_swimmers:
+            round_dict, is_aside = round_swimmers[rnd], False
+        else:
+            round_dict, is_aside = aside.setdefault(rnd, {}), True
+        file.pending_relay_legs.append(
+            (
+                meet_id,
+                leg,
+                relay_swimmers,
+                round_dict,
+                # Internal extras: entry, round letter, whether round_dict is
+                # aside, and the entry's round roster when this line was parsed.
+                entry,
+                rnd,
+                is_aside,
+                entry.round_swimmers.get(rnd),
+            )
+        )
 
     # Set the age correctly now using the lowest-numbered leg's swimmer.
     # Using min(keys()) instead of entry.swimmers[1] handles the edge case
@@ -256,15 +276,34 @@ def resolve_pending_relay_legs(file: ParsedHytekFile) -> int:
     file.meet.swimmers is set into both of its dicts, never over a leg already
     set. Legs whose id still has no D1 line stay dropped. The dicts are the ones
     f3_parser built, so a line superseded by a later F3 line fills a dict no
-    entry holds any more. Returns the number of legs filled.
+    entry holds any more. A round dict kept aside (its line resolved no leg of
+    that round at parse) becomes the entry's round roster only if it filled and
+    the entry's roster of that round is still what it was when the line was
+    parsed (or an aside installed here); otherwise the earlier roster stays.
+    Returns the number of legs filled.
+
+    A pending item is (meet_id, leg, relay_swimmers, round_dict) plus, from
+    f3_parser, (entry, round letter, round_dict_is_aside, roster_at_parse).
     """
     filled = 0
-    for meet_id, leg, relay_swimmers, round_dict in file.pending_relay_legs:
+    asides: dict[int, tuple] = {}
+    for item in file.pending_relay_legs:
+        meet_id, leg, relay_swimmers, round_dict = item[:4]
         swimmer = file.meet.swimmers.get(meet_id)
-        if swimmer is None:
+        if swimmer is not None:
+            relay_swimmers.setdefault(leg, swimmer)
+            round_dict.setdefault(leg, swimmer)
+            filled += 1
+        if len(item) == 8 and item[6]:
+            asides.setdefault(id(round_dict), item)
+    installed: set[int] = set()
+    for item in asides.values():
+        round_dict, entry, rnd, prior = item[3], item[4], item[5], item[7]
+        if not round_dict:
             continue
-        relay_swimmers.setdefault(leg, swimmer)
-        round_dict.setdefault(leg, swimmer)
-        filled += 1
+        current = entry.round_swimmers.get(rnd)
+        if current is prior or (current is not None and id(current) in installed):
+            entry.round_swimmers[rnd] = round_dict
+            installed.add(id(round_dict))
     file.pending_relay_legs.clear()
     return filled
