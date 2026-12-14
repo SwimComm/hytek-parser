@@ -207,6 +207,12 @@ class EventEntry:
     # a "T"/"S" entry shorter than its Event's distance may be such a split.
     # Not always: the same shape also carries an unrelated stroke.
     event_type: Optional[str] = None
+    # A relay that swims two rounds is written as two consecutive F1 blocks that
+    # merge into this one entry, each block with its own F3 roster. `swimmers`
+    # holds only the last F3 line's swimmers; this keeps each round's roster,
+    # keyed by the round letter written on the F3 line ("P", "F", "S"), each
+    # value keyed by leg number like `swimmers`. Empty for individual entries.
+    round_swimmers: dict[str, dict[int, Swimmer]] = Factory(dict)
 
     def __init__(
         self,
@@ -227,6 +233,7 @@ class EventEntry:
         event_type: Optional[str] = None,
     ) -> None:
         self.swimmers = swimmers
+        self.round_swimmers = {}
         self.relay = relay
         self.event_number = event_number
         self.seed_time = seed_time

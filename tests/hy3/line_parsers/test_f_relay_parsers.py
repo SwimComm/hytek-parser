@@ -342,3 +342,95 @@ class TestF2DqSlotAnchor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestF3RoundRosters(unittest.TestCase):
+    """A relay that swims two rounds is written as two consecutive F1 blocks of
+    one team and letter, each with its own F2 result and F3 roster. The blocks
+    merge into one entry, so each round's F3 roster is kept apart in
+    entry.round_swimmers, keyed by the round letter on the F3 line."""
+
+    F1 = "F1FOO  A   0FFG   200E  0109  0S 30.00  2   112.37Y  112.37Y   52.00    0.00   NN   4           NA                              29"
+    F2F = "F2F  111.06Y       0  2  6  4   4  0  111.00  111.16    0.00       111.06     0.00                    10272023                  46"
+    F2P = "F2P  113.27Y       0  2  5  3   7  0    0.00    0.00  113.31       113.27     0.00                    10252023                  36"
+
+    def _file(self):
+        opts = {"default_country": "USA"}
+        file = ParsedHytekFile()
+        file.meet = Meet()
+        file.meet.last_team = (
+            "FOO",
+            Team("Foo Bar", "FOO", "foo", "", "", "", "", "", "", "", "", "", "", "", {}),
+        )
+        for i in range(101, 109):
+            ln, fn = f"Swimmer{i}", f"First{i}"
+            d_line = f"D1F{i:5d}{ln:<20}{fn:<20}                                        10272010 13                             00"
+            file = d1_parser(d_line, file, opts)
+        return file, opts
+
+    @staticmethod
+    def _f3(rnd, legs):
+        """legs: [(meet_id, leg)] -> an F3 line with the given round letter."""
+        body = "".join(f"F{mid:5d}Swimm{rnd}{leg}" for mid, leg in legs)
+        return f"F3{body:<128}00"
+
+    def _block(self, file, opts, f2, f3):
+        file = f1_parser(self.F1, file, opts)
+        file = f2_parser(f2, file, opts)
+        return f3_parser(f3, file, opts)
+
+    def _entry(self, file):
+        event = file.meet.events["2"]
+        self.assertEqual(1, len(event.entries))
+        return event.entries[0]
+
+    def test_finals_then_prelim_keeps_both_rounds(self):
+        file, opts = self._file()
+        finals = [(101, 1), (102, 2), (103, 3), (104, 4), (105, 5), (106, 6), (107, 7), (108, 8)]
+        prelim = [(105, 1), (106, 2), (107, 3), (108, 4), (101, 5), (102, 6), (103, 7), (104, 8)]
+        file = self._block(file, opts, self.F2F, self._f3("F", finals))
+        file = self._block(file, opts, self.F2P, self._f3("P", prelim))
+        entry = self._entry(file)
+        self.assertEqual(101, entry.round_swimmers["F"][1].meet_id)
+        self.assertEqual(105, entry.round_swimmers["P"][1].meet_id)
+        self.assertEqual(105, entry.swimmers[1].meet_id)  # v3.1.0: the last F3 line
+
+    def test_prelim_then_finals_keeps_both_rounds(self):
+        file, opts = self._file()
+        prelim = [(105, 1), (106, 2), (107, 3), (108, 4)]
+        finals = [(101, 1), (102, 2), (103, 3), (104, 4)]
+        file = self._block(file, opts, self.F2P, self._f3("P", prelim))
+        file = self._block(file, opts, self.F2F, self._f3("F", finals))
+        entry = self._entry(file)
+        self.assertEqual(101, entry.round_swimmers["F"][1].meet_id)
+        self.assertEqual(105, entry.round_swimmers["P"][1].meet_id)
+        self.assertEqual(101, entry.swimmers[1].meet_id)
+
+    def test_prelim_line_with_only_an_alternate(self):
+        file, opts = self._file()
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        file = self._block(file, opts, self.F2P, self._f3("P", [(105, 5)]))
+        entry = self._entry(file)
+        self.assertEqual({1: 101, 2: 102, 3: 103, 4: 104},
+                         {k: s.meet_id for k, s in entry.round_swimmers["F"].items()})
+        self.assertEqual({5: 105}, {k: s.meet_id for k, s in entry.round_swimmers["P"].items()})
+        self.assertEqual({5}, set(entry.swimmers))
+
+    def test_two_lines_same_round_last_wins(self):
+        file, opts = self._file()
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        file = f3_parser(self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]), file, opts)
+        entry = self._entry(file)
+        self.assertEqual(105, entry.round_swimmers["F"][1].meet_id)
+        self.assertEqual({"F"}, set(entry.round_swimmers))
+
+    def test_single_round_matches_swimmers(self):
+        file, opts = self._file()
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        entry = self._entry(file)
+        self.assertEqual({"F": {k: s.meet_id for k, s in entry.swimmers.items()}},
+                         {r: {k: s.meet_id for k, s in sw.items()}
+                          for r, sw in entry.round_swimmers.items()})
