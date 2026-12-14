@@ -1,6 +1,7 @@
 from typing import Any
 
 from hytek_parser.hy3 import HY3_LINE_PARSERS
+from hytek_parser.hy3.line_parsers.f_relay_parsers import resolve_pending_relay_legs
 from hytek_parser.hy3.schemas import ParsedHytekFile
 from hytek_parser.types import StrOrBytesPath
 
@@ -63,6 +64,9 @@ def parse_hy3(
         except Exception as e:
             msg = "Exception while parsing, please open an issue with full traceback at https://github.com/SwimComm/hytek-parser/issues/new/choose"
             raise RuntimeError(msg) from e  # TODO: actual error handling
+
+    # F3 legs naming a swimmer whose D1 line came later in the file.
+    resolve_pending_relay_legs(parsed_file)
 
     # logger.success(
     #     f"Parse completed with {warnings} warning(s) and {errors} error(s)."

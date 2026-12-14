@@ -199,15 +199,24 @@ def f3_parser(
             break
 
         swimmer = file.meet.swimmers.get(swimmer_meet_id)
-        if swimmer is None:
-            # The F3 leg references a swimmer meet-id with no D1 roster record in
-            # this file — seen in some incomplete meet exports (e.g. relay legs for
-            # athletes the roster section omits). Skip the leg rather than raising a
-            # KeyError; the relay keeps its other legs. Mirrors the tolerance the
-            # empty-swimmers and absent-leg-1 cases already get below.
-            continue
         swimmer_round = extract(line, 14 + offset, 1)
         swimmer_leg = safe_cast(int, extract(line, 15 + offset, 1))
+        if swimmer is None:
+            # No D1 line for this swimmer meet-id has been read yet. It may come
+            # later in the file (a swimmer rostered under a later team block), so
+            # keep the leg for resolve_pending_relay_legs, which fills it once the
+            # whole file is read. An id that never gets a D1 line (seen in some
+            # incomplete meet exports) is still dropped there rather than raising
+            # a KeyError; the relay keeps its other legs.
+            file.pending_relay_legs.append(
+                (
+                    swimmer_meet_id,
+                    swimmer_leg,
+                    relay_swimmers,
+                    round_swimmers.setdefault(swimmer_round, {}),
+                )
+            )
+            continue
 
         # Hy-Tek encodes legs 1..8; preserve the leg number as-is.
         relay_swimmers[swimmer_leg] = swimmer
@@ -238,3 +247,24 @@ def f3_parser(
     event.last_entry = entry
     file.meet.last_event = (event_num, event)
     return file
+
+
+def resolve_pending_relay_legs(file: ParsedHytekFile) -> int:
+    """Fill the F3 legs whose swimmer was rostered by a later D1 line.
+
+    Call once after every line is read. Each pending leg whose meet id is now in
+    file.meet.swimmers is set into both of its dicts, never over a leg already
+    set. Legs whose id still has no D1 line stay dropped. The dicts are the ones
+    f3_parser built, so a line superseded by a later F3 line fills a dict no
+    entry holds any more. Returns the number of legs filled.
+    """
+    filled = 0
+    for meet_id, leg, relay_swimmers, round_dict in file.pending_relay_legs:
+        swimmer = file.meet.swimmers.get(meet_id)
+        if swimmer is None:
+            continue
+        relay_swimmers.setdefault(leg, swimmer)
+        round_dict.setdefault(leg, swimmer)
+        filled += 1
+    file.pending_relay_legs.clear()
+    return filled

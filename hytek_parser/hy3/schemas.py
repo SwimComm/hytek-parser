@@ -558,3 +558,11 @@ class ParsedHytekFile:
 
     # Meet info
     meet: Meet
+
+    # F3 relay legs whose swimmer had no D1 line yet when the F3 line was read:
+    # (meet_id, leg, relay_swimmers, round_dict). Filled in after the whole
+    # file is read; see resolve_pending_relay_legs.
+    pending_relay_legs: list[tuple[int, int, dict[int, Swimmer], dict[int, Swimmer]]]
+
+    def __init__(self) -> None:
+        self.pending_relay_legs = []

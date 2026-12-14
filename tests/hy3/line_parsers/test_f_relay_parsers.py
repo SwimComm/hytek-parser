@@ -5,7 +5,9 @@ from hytek_parser.hy3.schemas import (
     Meet, ParsedHytekFile, Team,
 )
 from hytek_parser.hy3.line_parsers.d_swimmer_parsers import d1_parser
-from hytek_parser.hy3.line_parsers.f_relay_parsers import f1_parser, f2_parser, f3_parser
+from hytek_parser.hy3.line_parsers.f_relay_parsers import (
+    f1_parser, f2_parser, f3_parser, resolve_pending_relay_legs,
+)
 
 
 class TestF2ResultDateColumn(unittest.TestCase):
@@ -434,3 +436,133 @@ class TestF3RoundRosters(unittest.TestCase):
         self.assertEqual({"F": {k: s.meet_id for k, s in entry.swimmers.items()}},
                          {r: {k: s.meet_id for k, s in sw.items()}
                           for r, sw in entry.round_swimmers.items()})
+
+
+class TestF3LateRosterLegs(unittest.TestCase):
+    """An F3 leg can name a swimmer whose D1 line comes later in the file (a
+    later team block). The leg is kept and filled by resolve_pending_relay_legs
+    once the whole file is read."""
+
+    F1 = TestF3RoundRosters.F1
+    F2F = TestF3RoundRosters.F2F
+    F2P = TestF3RoundRosters.F2P
+
+    def _file(self, ids=()):
+        opts = {"default_country": "USA"}
+        file = ParsedHytekFile()
+        file.meet = Meet()
+        file.meet.last_team = (
+            "FOO",
+            Team("Foo Bar", "FOO", "foo", "", "", "", "", "", "", "", "", "", "", "", {}),
+        )
+        for i in ids:
+            file = self._d1(file, opts, i)
+        return file, opts
+
+    @staticmethod
+    def _d1(file, opts, i):
+        ln, fn = f"Swimmer{i}", f"First{i}"
+        d_line = f"D1F{i:5d}{ln:<20}{fn:<20}                                        10272010 13                             00"
+        return d1_parser(d_line, file, opts)
+
+    _f3 = staticmethod(TestF3RoundRosters._f3)
+
+    def _block(self, file, opts, f2, f3):
+        file = f1_parser(self.F1, file, opts)
+        file = f2_parser(f2, file, opts)
+        return f3_parser(f3, file, opts)
+
+    def _entry(self, file):
+        event = file.meet.events["2"]
+        self.assertEqual(1, len(event.entries))
+        return event.entries[0]
+
+    @staticmethod
+    def _ids(d, legs):
+        return [d[k].meet_id for k in legs]
+
+    def test_late_leg_is_filled_after_resolve(self):
+        file, opts = self._file([101, 102])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (103, 2), (102, 3), (104, 4)]))
+        file = self._d1(file, opts, 103)
+        file = self._d1(file, opts, 104)
+        entry = self._entry(file)
+        self.assertEqual({1, 3}, set(entry.swimmers))
+        self.assertEqual(2, resolve_pending_relay_legs(file))
+        self.assertEqual([101, 103, 102, 104], self._ids(entry.swimmers, (1, 2, 3, 4)))
+        self.assertEqual([101, 103, 102, 104],
+                         self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))
+        self.assertEqual([], file.pending_relay_legs)
+
+    def test_late_leg_lands_in_its_own_round(self):
+        file, opts = self._file([101, 102, 103, 104, 106, 107, 108])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        file = self._block(file, opts, self.F2P,
+                           self._f3("P", [(105, 1), (106, 2), (107, 3), (108, 4)]))
+        file = self._d1(file, opts, 105)
+        entry = self._entry(file)
+        self.assertEqual(1, resolve_pending_relay_legs(file))
+        self.assertEqual(105, entry.round_swimmers["P"][1].meet_id)
+        self.assertEqual([101, 102, 103, 104], self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))
+
+    def test_superseded_line_fill_does_not_leak(self):
+        file, opts = self._file([101, 102, 104, 105, 106, 107, 108])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (103, 2), (102, 3), (104, 4)]))
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]))
+        file = self._d1(file, opts, 103)
+        entry = self._entry(file)
+        resolve_pending_relay_legs(file)
+        self.assertEqual({1: 105, 2: 106, 3: 107, 4: 108},
+                         {k: s.meet_id for k, s in entry.round_swimmers["F"].items()})
+        self.assertEqual({1: 105, 2: 106, 3: 107, 4: 108},
+                         {k: s.meet_id for k, s in entry.swimmers.items()})
+
+    def test_id_without_d1_stays_dropped(self):
+        file, opts = self._file([101, 102, 103])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (199, 4)]))
+        entry = self._entry(file)
+        self.assertEqual(0, resolve_pending_relay_legs(file))
+        self.assertNotIn(4, entry.swimmers)
+        self.assertNotIn(4, entry.round_swimmers["F"])
+
+    def test_late_alternate_filled(self):
+        file, opts = self._file([101, 102, 103, 104])
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4), (105, 5)]))
+        file = self._d1(file, opts, 105)
+        entry = self._entry(file)
+        resolve_pending_relay_legs(file)
+        self.assertEqual(105, entry.swimmers[5].meet_id)
+
+    def test_same_swimmer_resolved_and_late(self):
+        file, opts = self._file([101, 102, 104, 105, 106, 107, 108])
+        # relay A names 103 before its D1 line exists.
+        file = self._block(file, opts, self.F2F,
+                           self._f3("F", [(101, 1), (103, 2), (102, 3), (104, 4)]))
+        file = self._d1(file, opts, 103)
+        # relay B (another letter) names 103 after it is rostered.
+        f1_b = self.F1[:7] + "B" + self.F1[8:]
+        file = f1_parser(f1_b, file, opts)
+        file = f2_parser(self.F2F, file, opts)
+        file = f3_parser(self._f3("F", [(105, 1), (103, 2), (106, 3), (107, 4)]), file, opts)
+        event = file.meet.events["2"]
+        self.assertEqual(2, len(event.entries))
+        resolve_pending_relay_legs(file)
+        for entry in event.entries:
+            self.assertIs(file.meet.swimmers[103], entry.swimmers[2])
+            self.assertIs(file.meet.swimmers[103], entry.round_swimmers["F"][2])
+
+    def test_never_overwrites_a_set_leg(self):
+        file, opts = self._file([101, 102])
+        d = {1: file.meet.swimmers[102]}
+        r = {1: file.meet.swimmers[102]}
+        file.pending_relay_legs.append((101, 1, d, r))
+        self.assertEqual(1, resolve_pending_relay_legs(file))
+        self.assertEqual(102, d[1].meet_id)
+        self.assertEqual(102, r[1].meet_id)
+        self.assertEqual([], file.pending_relay_legs)
