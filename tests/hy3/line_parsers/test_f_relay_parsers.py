@@ -562,10 +562,19 @@ class TestF3LateRosterLegs(unittest.TestCase):
         d = {1: file.meet.swimmers[102]}
         r = {1: file.meet.swimmers[102]}
         file.pending_relay_legs.append((101, 1, d, r))
-        self.assertEqual(1, resolve_pending_relay_legs(file))
+        self.assertEqual(0, resolve_pending_relay_legs(file))
         self.assertEqual(102, d[1].meet_id)
         self.assertEqual(102, r[1].meet_id)
         self.assertEqual([], file.pending_relay_legs)
+
+    def test_counts_a_leg_absent_from_one_of_its_dicts(self):
+        file, opts = self._file([101, 102])
+        d = {1: file.meet.swimmers[102]}
+        r = {}
+        file.pending_relay_legs.append((101, 1, d, r))
+        self.assertEqual(1, resolve_pending_relay_legs(file))
+        self.assertEqual(102, d[1].meet_id)
+        self.assertEqual(101, r[1].meet_id)
 
     def test_later_line_of_never_rostered_ids_keeps_earlier_roster(self):
         file, opts = self._file([101, 102, 103, 104])

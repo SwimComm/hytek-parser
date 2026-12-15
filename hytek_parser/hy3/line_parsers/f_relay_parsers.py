@@ -280,7 +280,9 @@ def resolve_pending_relay_legs(file: ParsedHytekFile) -> int:
     that round at parse) becomes the entry's round roster only if it filled and
     the entry's roster of that round is still what it was when the line was
     parsed (or an aside installed here); otherwise the earlier roster stays.
-    Returns the number of legs filled.
+    Returns the number of legs filled: a pending leg counts only when it was
+    absent from at least one of its two dicts, never when both already held a
+    swimmer that setdefault kept.
 
     A pending item is (meet_id, leg, relay_swimmers, round_dict) plus, from
     f3_parser, (entry, round letter, round_dict_is_aside, roster_at_parse).
@@ -291,9 +293,10 @@ def resolve_pending_relay_legs(file: ParsedHytekFile) -> int:
         meet_id, leg, relay_swimmers, round_dict = item[:4]
         swimmer = file.meet.swimmers.get(meet_id)
         if swimmer is not None:
+            if leg not in relay_swimmers or leg not in round_dict:
+                filled += 1
             relay_swimmers.setdefault(leg, swimmer)
             round_dict.setdefault(leg, swimmer)
-            filled += 1
         if len(item) == 8 and item[6]:
             asides.setdefault(id(round_dict), item)
     installed: set[int] = set()
