@@ -186,6 +186,11 @@ def f3_parser(
 ) -> ParsedHytekFile:
     """Parse an F3 relay swimmer list."""
     relay_swimmers: dict[int, Swimmer] = {}
+    # The same swimmers, split by the round letter written before each leg
+    # number. A later F3 line replaces an earlier one of the same round only.
+    round_swimmers: dict[str, dict[int, Swimmer]] = {}
+    # Legs with no D1 line yet: (meet_id, leg, round letter).
+    late: list[tuple[int, int, str]] = []
 
     for x in range(8):
         offset = x * 13  # 13 chars per swimmer entry
@@ -196,17 +201,21 @@ def f3_parser(
             break
 
         swimmer = file.meet.swimmers.get(swimmer_meet_id)
-        if swimmer is None:
-            # The F3 leg references a swimmer meet-id with no D1 roster record in
-            # this file — seen in some incomplete meet exports (e.g. relay legs for
-            # athletes the roster section omits). Skip the leg rather than raising a
-            # KeyError; the relay keeps its other legs. Mirrors the tolerance the
-            # empty-swimmers and absent-leg-1 cases already get below.
-            continue
+        swimmer_round = extract(line, 14 + offset, 1)
         swimmer_leg = safe_cast(int, extract(line, 15 + offset, 1))
+        if swimmer is None:
+            # No D1 line for this swimmer meet-id has been read yet. It may come
+            # later in the file (a swimmer rostered under a later team block), so
+            # keep the leg for resolve_pending_relay_legs, which fills it once the
+            # whole file is read. An id that never gets a D1 line (seen in some
+            # incomplete meet exports) is still dropped there rather than raising
+            # a KeyError; the relay keeps its other legs.
+            late.append((swimmer_meet_id, swimmer_leg, swimmer_round))
+            continue
 
         # Hy-Tek encodes legs 1..8; preserve the leg number as-is.
         relay_swimmers[swimmer_leg] = swimmer
+        round_swimmers.setdefault(swimmer_round, {})[swimmer_leg] = swimmer
 
     # Get entry
     event_num, event = file.meet.last_event
@@ -214,6 +223,32 @@ def f3_parser(
 
     # Set swimmers (leg-keyed)
     entry.swimmers = relay_swimmers
+    entry.round_swimmers.update(round_swimmers)
+
+    # A round with no resolved leg on this line is NOT written to the entry (so
+    # an earlier roster of that round survives, as before late legs were kept).
+    # Its dict is kept aside; resolve_pending_relay_legs installs it only if it
+    # ends up non-empty and no later line of the round replaced the roster.
+    aside: dict[str, dict[int, Swimmer]] = {}
+    for meet_id, leg, rnd in late:
+        if rnd in round_swimmers:
+            round_dict, is_aside = round_swimmers[rnd], False
+        else:
+            round_dict, is_aside = aside.setdefault(rnd, {}), True
+        file.pending_relay_legs.append(
+            (
+                meet_id,
+                leg,
+                relay_swimmers,
+                round_dict,
+                # Internal extras: entry, round letter, whether round_dict is
+                # aside, and the entry's round roster when this line was parsed.
+                entry,
+                rnd,
+                is_aside,
+                entry.round_swimmers.get(rnd),
+            )
+        )
 
     # Set the age correctly now using the lowest-numbered leg's swimmer.
     # Using min(keys()) instead of entry.swimmers[1] handles the edge case
@@ -232,3 +267,46 @@ def f3_parser(
     event.last_entry = entry
     file.meet.last_event = (event_num, event)
     return file
+
+
+def resolve_pending_relay_legs(file: ParsedHytekFile) -> int:
+    """Fill the F3 legs whose swimmer was rostered by a later D1 line.
+
+    Call once after every line is read. Each pending leg whose meet id is now in
+    file.meet.swimmers is set into both of its dicts, never over a leg already
+    set. Legs whose id still has no D1 line stay dropped. The dicts are the ones
+    f3_parser built, so a line superseded by a later F3 line fills a dict no
+    entry holds any more. A round dict kept aside (its line resolved no leg of
+    that round at parse) becomes the entry's round roster only if it filled and
+    the entry's roster of that round is still what it was when the line was
+    parsed (or an aside installed here); otherwise the earlier roster stays.
+    Returns the number of legs filled: a pending leg counts only when it was
+    absent from at least one of its two dicts, never when both already held a
+    swimmer that setdefault kept.
+
+    A pending item is (meet_id, leg, relay_swimmers, round_dict) plus, from
+    f3_parser, (entry, round letter, round_dict_is_aside, roster_at_parse).
+    """
+    filled = 0
+    asides: dict[int, tuple] = {}
+    for item in file.pending_relay_legs:
+        meet_id, leg, relay_swimmers, round_dict = item[:4]
+        swimmer = file.meet.swimmers.get(meet_id)
+        if swimmer is not None:
+            if leg not in relay_swimmers or leg not in round_dict:
+                filled += 1
+            relay_swimmers.setdefault(leg, swimmer)
+            round_dict.setdefault(leg, swimmer)
+        if len(item) == 8 and item[6]:
+            asides.setdefault(id(round_dict), item)
+    installed: set[int] = set()
+    for item in asides.values():
+        round_dict, entry, rnd, prior = item[3], item[4], item[5], item[7]
+        if not round_dict:
+            continue
+        current = entry.round_swimmers.get(rnd)
+        if current is prior or (current is not None and id(current) in installed):
+            entry.round_swimmers[rnd] = round_dict
+            installed.add(id(round_dict))
+    file.pending_relay_legs.clear()
+    return filled
