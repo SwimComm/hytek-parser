@@ -89,6 +89,9 @@ def f1_parser(
         stroke=stroke,
         course=event_course,
         event_type=extract(line, 96, 1) or None,
+        relay_age=extract(line, 9, 4) or None,
+        relay_gender=select_from_enum(Gender, extract(line, 13, 1)),
+        team_block=file.meet.team_block,
     )
 
     # Update event
@@ -137,9 +140,7 @@ def f2_parser(
 
     date_ = date_or_none(extract(line, 103, 8).strip())
 
-    # Get entry
     event_num, event = file.meet.last_event
-    entry = event.last_entry
 
     # Get attribute prefix
     if event_type == ResultType.PRELIM:
@@ -150,6 +151,12 @@ def f2_parser(
         prefix = "finals"
     else:
         raise ValueError("Invalid event type!")
+
+    # Get entry
+    entry = event.entry_for_result(prefix, time, time_code)
+    if entry is None:
+        opts[LAST_DQ_SLOT_KEY] = None
+        return file
 
     # Set attributes
     setattr(entry, f"{prefix}_time", time)
@@ -185,6 +192,9 @@ def f3_parser(
     line: str, file: ParsedHytekFile, opts: dict[str, Any]
 ) -> ParsedHytekFile:
     """Parse an F3 relay swimmer list."""
+    if file.meet.last_event[1].skip_listing:
+        return file
+
     relay_swimmers: dict[int, Swimmer] = {}
     # The same swimmers, split by the round letter written before each leg
     # number. A later F3 line replaces an earlier one of the same round only.

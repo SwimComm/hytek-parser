@@ -511,8 +511,7 @@ class TestF3LateRosterLegs(unittest.TestCase):
         file, opts = self._file([101, 102, 104, 105, 106, 107, 108])
         file = self._block(file, opts, self.F2F,
                            self._f3("F", [(101, 1), (103, 2), (102, 3), (104, 4)]))
-        file = self._block(file, opts, self.F2F,
-                           self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]))
+        file = f3_parser(self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]), file, opts)
         file = self._d1(file, opts, 103)
         entry = self._entry(file)
         resolve_pending_relay_legs(file)
@@ -580,7 +579,7 @@ class TestF3LateRosterLegs(unittest.TestCase):
         file, opts = self._file([101, 102, 103, 104])
         file = self._block(file, opts, self.F2F,
                            self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
-        file = self._block(file, opts, self.F2F, self._f3("F", [(198, 1), (199, 2)]))
+        file = f3_parser(self._f3("F", [(198, 1), (199, 2)]), file, opts)
         entry = self._entry(file)
         self.assertEqual(0, resolve_pending_relay_legs(file))
         self.assertEqual([101, 102, 103, 104], self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))
@@ -589,8 +588,7 @@ class TestF3LateRosterLegs(unittest.TestCase):
         file, opts = self._file([101, 102, 103, 104])
         file = self._block(file, opts, self.F2F,
                            self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
-        file = self._block(file, opts, self.F2F,
-                           self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]))
+        file = f3_parser(self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]), file, opts)
         entry = self._entry(file)
         self.assertEqual([101, 102, 103, 104], self._ids(entry.round_swimmers["F"], (1, 2, 3, 4)))
         for i in (105, 106, 107, 108):
@@ -603,10 +601,8 @@ class TestF3LateRosterLegs(unittest.TestCase):
         file, opts = self._file([101, 102, 103, 104])
         file = self._block(file, opts, self.F2F,
                            self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
-        file = self._block(file, opts, self.F2F,
-                           self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]))
-        file = self._block(file, opts, self.F2F,
-                           self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]))
+        file = f3_parser(self._f3("F", [(105, 1), (106, 2), (107, 3), (108, 4)]), file, opts)
+        file = f3_parser(self._f3("F", [(101, 1), (102, 2), (103, 3), (104, 4)]), file, opts)
         for i in (105, 106, 107, 108):
             file = self._d1(file, opts, i)
         entry = self._entry(file)

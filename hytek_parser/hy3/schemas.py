@@ -87,6 +87,47 @@ class DisqualificationInfo:
     info_str_detail: Optional[str] = None
 
 
+# (attribute prefix, round letter) of the rounds an entry can hold.
+ROUNDS = (("prelim", "P"), ("swimoff", "S"), ("finals", "F"))
+_ROUND_FIELDS = (
+    "time",
+    "course",
+    "time_code",
+    "dq_info",
+    "heat",
+    "lane",
+    "heat_place",
+    "overall_place",
+    "date",
+    "pad_time",
+    "button_1_time",
+    "button_2_time",
+    "button_3_time",
+    "backup_4_time",
+    "reaction_time",
+    "reaction_times",
+    "alt_time_code",
+)
+
+
+def _is_time(time: Optional[Union[float, ReplacedTimeTimeCode]]) -> bool:
+    return isinstance(time, float) and time > 0.0
+
+
+def _is_swim(
+    time: Optional[Union[float, ReplacedTimeTimeCode]],
+    time_code: Optional[WithTimeTimeCode],
+) -> bool:
+    return _is_time(time) or time_code in (
+        WithTimeTimeCode.DISQUALIFICATION,
+        WithTimeTimeCode.DID_NOT_FINISH,
+    )
+
+
+def _ids(roster: dict[int, "Swimmer"]) -> set[int]:
+    return {swimmer.meet_id for swimmer in roster.values()}
+
+
 @define(init=False)
 class EventEntry:
     """Represents an entry in a meet event."""
@@ -213,6 +254,15 @@ class EventEntry:
     # keyed by the round letter written on the F3 line ("P", "F", "S"), each
     # value keyed by leg number like `swimmers`. Empty for individual entries.
     round_swimmers: dict[str, dict[int, Swimmer]] = Factory(dict)
+    # A relay's OWN age group and gender (F1 cols 9-12 and 13), as written. They
+    # can differ from the event's: a mixed event can hold a girls' and a boys'
+    # relay of one team, both lettered "A". None for individual entries.
+    relay_age: Optional[str] = None
+    relay_gender: Optional[Gender] = None
+    # Relays only (0 for individual entries): the C1 team line the entry stands
+    # under (1, 2, ...). Two teams can share one code (a placeholder such as
+    # "UN"), so the code does not name the team.
+    team_block: int = 0
 
     def __init__(
         self,
@@ -231,7 +281,13 @@ class EventEntry:
         stroke: Optional[Stroke] = None,
         course: Optional[Course] = None,
         event_type: Optional[str] = None,
+        relay_age: Optional[str] = None,
+        relay_gender: Optional[Gender] = None,
+        team_block: int = 0,
     ) -> None:
+        self.relay_age = relay_age
+        self.relay_gender = relay_gender
+        self.team_block = team_block
         self.swimmers = swimmers
         self.round_swimmers = {}
         self.relay = relay
@@ -277,8 +333,8 @@ class EventEntry:
         """Check if two entries are the same entry (so prelim+finals merge).
 
         For relays the identity is (event_number, relay_team_id,
-        relay_swim_team_code, seed_time, seed_course) — not swimmers, which
-        are populated later by F3.
+        relay_swim_team_code, relay_age, relay_gender, seed_time, seed_course)
+        under one C1 line — not swimmers, which are populated later by F3.
         For individuals the identity is the existing (swimmers, event_number,
         seed_time, seed_course, converted_seed_time, converted_seed_time_course)
         plus the entry's own distance.
@@ -286,8 +342,11 @@ class EventEntry:
         if self.relay or other.relay:
             return (
                 self.relay == other.relay
+                and self.team_block == other.team_block
                 and self.relay_team_id == other.relay_team_id
                 and self.relay_swim_team_code == other.relay_swim_team_code
+                and self.relay_age == other.relay_age
+                and self.relay_gender == other.relay_gender
                 and self.event_number == other.event_number
                 and self.seed_time == other.seed_time
                 and self.seed_course == other.seed_course
@@ -304,6 +363,42 @@ class EventEntry:
             and self.converted_seed_time == other.converted_seed_time
             and self.converted_seed_time_course == other.converted_seed_time_course
         )
+
+    def swam(self, prefix: str) -> bool:
+        """Whether this entry holds a swim of a round: a time, or a
+        disqualification or did-not-finish even without one. A no-show, a scratch
+        and a declared false start without a time are not swims."""
+        return _is_swim(
+            getattr(self, f"{prefix}_time"), getattr(self, f"{prefix}_time_code")
+        )
+
+    def same_swims_as(self, other: "EventEntry") -> bool:
+        """Whether two listings state the same swims: the same time in every
+        round both hold, and no two different rosters."""
+        for prefix, letter in ROUNDS:
+            if self.swam(prefix) and other.swam(prefix):
+                time = getattr(self, f"{prefix}_time")
+                if not _is_time(time) or time != getattr(other, f"{prefix}_time"):
+                    return False
+                mine = self.round_swimmers.get(letter)
+                theirs = other.round_swimmers.get(letter)
+                if mine and theirs and _ids(mine) != _ids(theirs):
+                    return False
+        return True
+
+    def restate(self, other: "EventEntry") -> None:
+        """Take over a second listing of the same swims. The later listing wins;
+        splits and rosters that only the earlier one states are kept."""
+        for prefix, letter in ROUNDS:
+            if getattr(other, f"{prefix}_time_code") is None:
+                continue
+            for name in _ROUND_FIELDS:
+                setattr(self, f"{prefix}_{name}", getattr(other, f"{prefix}_{name}"))
+            if splits := getattr(other, f"{prefix}_splits"):
+                setattr(self, f"{prefix}_splits", splits)
+            if other.round_swimmers.get(letter):
+                self.round_swimmers[letter] = other.round_swimmers[letter]
+        self.swimmers = other.swimmers or self.swimmers
 
 
 @define
@@ -331,6 +426,16 @@ class Event:
     # Entires
     entries: list[EventEntry] = Factory(list)
 
+    # What the latest E1/F1 line stated, when it repeated the last entry instead
+    # of adding one; entry_for_result decides which entry its result belongs to.
+    _repeat: Optional[EventEntry] = field(default=None, eq=False, repr=False)
+    # The latest listing is not kept: its F3, G1, H1 and H2 lines are passed over.
+    skip_listing: bool = field(default=False, eq=False, repr=False)
+    # Neighbours that both hold a swim of one round; see fold_repeated_listings.
+    _same_round: list[tuple[EventEntry, EventEntry]] = field(
+        factory=list, eq=False, repr=False
+    )
+
     def get_or_create_entry(
         self,
         swimmers: dict[int, Swimmer],
@@ -348,6 +453,9 @@ class Event:
         stroke: Optional[Stroke] = None,
         course: Optional[Course] = None,
         event_type: Optional[str] = None,
+        relay_age: Optional[str] = None,
+        relay_gender: Optional[Gender] = None,
+        team_block: int = 0,
     ) -> EventEntry:
         """Get an event entry or create one if needed."""
         entry = EventEntry(
@@ -366,15 +474,79 @@ class Event:
             stroke=stroke,
             course=course,
             event_type=event_type,
+            relay_age=relay_age,
+            relay_gender=relay_gender,
+            team_block=team_block,
         )
+        self.skip_listing = False
         if self.entries and self.entries[-1].same_swimmer_entry_as(entry):
             # P/F entries always listed together: a swimmer (individuals) or a
             # same-team relay (same team_id + letter) re-listed for finals.
+            self._repeat = entry
             return self.entries[-1]
         else:
             # Create a new entry
+            self._repeat = None
             self.entries.append(entry)
             return entry
+
+    def entry_for_result(
+        self,
+        prefix: str,
+        time: Union[float, ReplacedTimeTimeCode],
+        time_code: WithTimeTimeCode,
+    ) -> Optional[EventEntry]:
+        """The entry a result line belongs to, or None when it is not kept.
+
+        An entry holds one result per round. A listing that repeats the last entry
+        normally brings another round (prelims after finals) and joins it. When the
+        entry already holds a result of this round:
+
+        * neither was swum, or only the new one was: the new one takes its place;
+        * only the earlier one was swum: the new one is an empty repeat (a no-show
+          in another heat) and is not kept;
+        * both were swum: two swims, so the new one is an entry of its own. If the
+          times are equal the file may have printed one swim twice, which
+          fold_repeated_listings decides once every line is read.
+
+        Only neighbours are compared, so some shapes still go wrong. When another
+        listing stands between, a no-show repeat of a relay that swam stays beside
+        it, and a swim printed again is stored twice. The listings final A, final B,
+        prelim A, prelim B give A's prelim to B. Two relays of equal time become one
+        when the second has no F3 line. A second F2 line under a listing that was
+        passed over replaces the earlier swim, and its F3 line is passed over too.
+        """
+        entry = self.entries[-1]
+        repeat, self._repeat = self._repeat, None
+        if repeat is None or getattr(entry, f"{prefix}_time_code") is None:
+            return entry
+        swam = _is_swim(time, time_code)
+        if not entry.swam(prefix):
+            if swam:
+                letter = dict(ROUNDS)[prefix]
+                stale = entry.round_swimmers.pop(letter, None)
+                if stale is not None and entry.swimmers == stale:
+                    entry.swimmers = repeat.swimmers
+            setattr(entry, f"{prefix}_splits", {})
+            return entry
+        if not swam:
+            self.skip_listing = True
+            return None
+        self._same_round.append((entry, repeat))
+        self.entries.append(repeat)
+        return repeat
+
+    def fold_repeated_listings(self) -> int:
+        """Join entries that turned out to be one swim printed twice."""
+        folded = 0
+        # From the last pair back, so that a third copy reaches the first one.
+        for first, second in reversed(self._same_round):
+            if first.same_swims_as(second):
+                first.restate(second)
+                self.entries[:] = [e for e in self.entries if e is not second]
+                folded += 1
+        self._same_round.clear()
+        return folded
 
     @property
     def last_entry(self) -> EventEntry:
@@ -418,6 +590,9 @@ class Meet:
     sanction_number: Optional[str] = None
     notes: Optional[str] = None
 
+    # How many C1 team lines were read.
+    team_block: int = 0
+
     # Bookeeping
     _last_team: tuple[str, Team] = field(default=None)
     _last_event: tuple[str, Event] = field(default=None)
@@ -426,7 +601,8 @@ class Meet:
         self.teams = dict()
         self.swimmers = dict()
         self.events = dict()
-        
+        self.team_block = 0
+
         super(Meet, self).__init__()
 
     def add_swimmer(self, swimmer: Swimmer) -> None:

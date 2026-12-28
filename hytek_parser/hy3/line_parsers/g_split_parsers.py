@@ -13,6 +13,8 @@ def g1_parser(
 
     # Get event
     event_num, event = file.meet.last_event
+    if event.skip_listing:
+        return file
     entry = event.last_entry
 
     # Set correct attribute

@@ -11,6 +11,8 @@ def c1_parser(
     line: str, file: ParsedHytekFile, opts: dict[str, Any]
 ) -> ParsedHytekFile:
     """Parse a C1 team ID line."""
+    file.meet.team_block += 1
+
     # Get team info
     team_name = extract(line, 8, 30)
     team_short_name = extract(line, 38, 16)

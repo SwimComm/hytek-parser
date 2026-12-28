@@ -135,9 +135,7 @@ def e2_parser(
 
     date_ = date_or_none(extract(line, 88, 8).strip())
 
-    # Get entry
     event_num, event = file.meet.last_event
-    entry = event.last_entry
 
     # Get attribute prefix
     if event_type == ResultType.PRELIM:
@@ -148,6 +146,12 @@ def e2_parser(
         prefix = "finals"
     else:
         raise ValueError("Invalid event type!")
+
+    # Get entry
+    entry = event.entry_for_result(prefix, time, time_code)
+    if entry is None:
+        opts[LAST_DQ_SLOT_KEY] = None
+        return file
 
     # Set attributes
     setattr(entry, f"{prefix}_time", time)

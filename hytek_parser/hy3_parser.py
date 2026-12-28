@@ -68,6 +68,10 @@ def parse_hy3(
     # F3 legs naming a swimmer whose D1 line came later in the file.
     resolve_pending_relay_legs(parsed_file)
 
+    # Swims the file printed twice, now that every roster is complete.
+    for event in parsed_file.meet.events.values():
+        event.fold_repeated_listings()
+
     # logger.success(
     #     f"Parse completed with {warnings} warning(s) and {errors} error(s)."
     # )
